@@ -1,0 +1,81 @@
+{
+  "name": "fleetline-backend",
+  "version": "0.1.0",
+  "description": "FleetLine car rental backend (NestJS monorepo: main-api + payment-service)",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "nest build payment-service && nest build main-api",
+    "build:main": "nest build main-api",
+    "build:payment": "nest build payment-service",
+    "dev:main": "nest start main-api --watch",
+    "dev:payment": "nest start payment-service --watch",
+    "start:main": "node dist/apps/main-api/main",
+    "start:payment": "node dist/apps/payment-service/main",
+    "seed": "nest build main-api && node dist/apps/main-api/main seed",
+    "db:check-overlap": "node --env-file-if-exists=.env scripts/check-overlap.mjs",
+    "format": "prettier --write \"apps/**/*.ts\" \"libs/**/*.ts\" \"scripts/**/*.mjs\"",
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "smoke": "node --env-file-if-exists=.env scripts/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "jest": {
+    "moduleFileExtensions": [
+      "js",
+      "json",
+      "ts"
+    ],
+    "rootDir": ".",
+    "testRegex": ".*\\.spec\\.ts$",
+    "transform": {
+      "^.+\\.(t|j)s$": "ts-jest"
+    },
+    "collectCoverageFrom": [
+      "**/*.(t|j)s"
+    ],
+    "coverageDirectory": "./coverage",
+    "testEnvironment": "node",
+    "roots": [
+      "<rootDir>/apps/",
+      "<rootDir>/libs/"
+    ],
+    "moduleNameMapper": {
+      "^@app/shared(|/.*)$": "<rootDir>/libs/shared/src/$1"
+    }
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/jwt": "^11.0.2",
+    "@nestjs/microservices": "^11.2.12",
+    "@nestjs/platform-express": "^11.2.12",
+    "@nestjs/schedule": "^6.1.3",
+    "@nestjs/swagger": "^11.4.8",
+    "@nestjs/typeorm": "^11.0.3",
+    "bcryptjs": "^3.0.3",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.15.1",
+    "google-auth-library": "^11.3.4",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "typeorm": "^0.3.31"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.24",
+    "@nestjs/schematics": "^11.1.0",
+    "@nestjs/testing": "^11.2.12",
+    "@types/express": "^5.0.6",
+    "@types/jest": "^29.5.14",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.20.7",
+    "jest": "^29.7.0",
+    "prettier": "^3.10.2",
+    "ts-jest": "^29.4.15",
+    "ts-loader": "^9.6.2",
+    "typescript": "~5.9"
+  }
+}

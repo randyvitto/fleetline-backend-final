@@ -1,0 +1,137 @@
+name: fleetline-prod
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DB_HOST: postgres
+  DB_PORT: '5432'
+  DB_USER: ${DB_USER:-fleetline}
+  DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+  DB_NAME: ${DB_NAME:-fleetline}
+  PAYMENT_DB_NAME: fleetline_payment
+  MAIN_TCP_HOST: main-api
+  MAIN_TCP_PORT: '4001'
+  PAYMENT_TCP_HOST: payment-service
+  PAYMENT_TCP_PORT: '4003'
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-fleetline}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-fleetline}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # First start only (empty volume): btree_gist + the fleetline_payment database.
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${DB_USER:-fleetline} -d ${DB_NAME:-fleetline}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: apps/payment-service/Dockerfile
+    image: fleetline-payment-service:prod
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      <<: *app-env
+      PAYMENT_HTTP_PORT: '4002'
+      # Base of the mock payment page URL; Caddy serves it on the API domain when enabled.
+      PAYMENT_PUBLIC_URL: https://${API_DOMAIN:?set API_DOMAIN in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [internal]
+
+  main-api:
+    build:
+      context: .
+      dockerfile: apps/main-api/Dockerfile
+    image: fleetline-main-api:prod
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      <<: *app-env
+      MAIN_HTTP_PORT: '4000'
+      PUBLIC_BASE_URL: https://${API_DOMAIN:?set API_DOMAIN in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${APP_DOMAIN}}
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+    networks: [internal]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in .env}
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env}
+      # /mock-disabled/* by default (never matches anything useful). Set to /mock/*
+      # together with MIDTRANS_MOCK=true to use the offline payment page at the booth.
+      MOCK_ROUTE: ${MOCK_ROUTE:-/mock-disabled/*}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The teammate's built frontend (npm run build -> dist/), copied here.
+      - ./frontend-dist:/srv/app:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - main-api
+      - payment-service
+    networks: [internal]
+
+  # Daily pg_dump of both databases into ./backups on the host (outside the volume).
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: ${DB_USER:-fleetline}
+      PGPASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MAIN_DB: ${DB_NAME:-fleetline}
+      KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        while true; do
+          stamp=$$(date +%Y%m%d-%H%M%S)
+          for db in "$$MAIN_DB" fleetline_payment; do
+            if pg_dump -Fc -f "/backups/$$db-$$stamp.dump" "$$db"; then
+              echo "backup ok: $$db-$$stamp.dump"
+            else
+              echo "backup FAILED: $$db" >&2
+            fi
+          done
+          find /backups -name '*.dump' -mtime +$$KEEP_DAYS -delete
+          sleep 86400
+        done
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [internal]
+
+volumes:
+  pgdata:
+  uploads:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:

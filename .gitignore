@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+uploads/
+backups/
+frontend-dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

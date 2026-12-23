@@ -1,0 +1,32 @@
+# Caddy: automatic HTTPS (Let's Encrypt) for both domains.
+
+# Frontend: the teammate's built SPA, mounted at /srv/app.
+{$APP_DOMAIN} {
+	encode zstd gzip
+	root * /srv/app
+	try_files {path} /index.html
+	file_server
+	header -Server
+}
+
+# API: main-api, plus only the Midtrans webhook of payment-service.
+{$API_DOMAIN} {
+	encode zstd gzip
+	header -Server
+
+	# Midtrans Payment Notification URL: https://<API_DOMAIN>/payments/notification
+	handle /payments/notification {
+		reverse_proxy payment-service:4002
+	}
+
+	# Offline mock payment page: off unless MOCK_ROUTE=/mock/* (and MIDTRANS_MOCK=true;
+	# payment-service answers 404 on /mock/* when mock mode is off anyway).
+	handle {$MOCK_ROUTE} {
+		reverse_proxy payment-service:4002
+	}
+
+	# Everything else (REST API, /docs, /uploads) goes to main-api.
+	handle {
+		reverse_proxy main-api:4000
+	}
+}

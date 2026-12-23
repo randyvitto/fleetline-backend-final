@@ -1,0 +1,413 @@
+// FleetLine database schema, for dbdiagram.io (paste the whole file).
+// Source of truth: the raw-SQL migrations
+//   apps/main-api/src/database/migrations/1764806400000-InitSchema.ts       (DB fleetline)
+//   apps/payment-service/src/database/migrations/1764806400000-InitPayments.ts (DB fleetline_payment)
+// Keep this file in sync with them. Money = integer IDR, timestamps = timestamptz.
+//
+// Not expressible in DBML (see the migration):
+// - bookings_no_car_overlap / bookings_no_driver_overlap: EXCLUDE USING gist
+//   (car_id / driver_id WITH =, tstzrange(start_date, end_date, '[)') WITH &&)
+//   WHERE status IN ('pending_payment','confirmed','in_progress'): anti double-booking
+// - partial unique indexes: users lower(email), admins lower(username), drivers lower(username), cars license_plate
+//   (WHERE deleted_at IS NULL),
+//   booking_extensions (booking_id) WHERE status = 'pending_payment',
+//   notifications (booking_id, type) WHERE booking_id IS NOT NULL
+// - CHECKs listed in the notes below
+
+Project FleetLine {
+  database_type: 'PostgreSQL'
+  Note: 'Car rental with dated handover photos. main-api (DB fleetline) + payment-service (DB fleetline_payment).'
+}
+
+// ------------------------------------------------------------------ enums
+
+Enum admin_role {
+  super_admin
+  operator
+}
+
+Enum oauth_accounts_providers {
+  google
+}
+
+Enum identity_document_type {
+  ktp
+  passport
+}
+
+Enum car_size {
+  compact
+  sedan
+  suv
+  mpv
+  van
+}
+
+Enum car_fuel_type {
+  petrol
+  diesel
+  electric
+  hybrid
+}
+
+Enum car_transmission {
+  manual
+  automatic
+}
+
+Enum driver_status {
+  available
+  on_trip
+  off_duty
+}
+
+Enum booking_status {
+  pending_payment
+  confirmed
+  in_progress
+  completed
+  cancelled
+  expired
+}
+
+Enum deposit_status {
+  unpaid
+  held
+  refunded
+  withheld
+}
+
+Enum booking_extension_status {
+  pending_payment
+  paid
+  expired
+}
+
+Enum inspection_type {
+  pickup
+  return
+}
+
+Enum car_zone {
+  front_bumper
+  rear_bumper
+  hood
+  trunk
+  roof
+  windshield
+  driver_door
+  passenger_door
+  rear_driver_door
+  rear_passenger_door
+  driver_mirror
+  passenger_mirror
+  interior
+}
+
+Enum damage_type {
+  scratch
+  dent
+  crack
+  stain
+  other
+}
+
+Enum notification_type {
+  payment_reminder
+  return_reminder
+  payment_expired
+  booking_confirmed
+}
+
+// --------------------------------------------------------- people & auth
+
+Table users {
+  id integer [pk, increment]
+  name varchar(100) [not null]
+  email varchar(255) [not null, note: 'unique on lower(email) among non-deleted users']
+  password varchar(255) [null, note: 'bcrypt hash; NULL for Google-only users']
+  phone_number varchar(20) [null, note: 'required before booking']
+  is_active boolean [not null, default: true]
+  password_changed_at timestamptz [null, note: 'set by a password reset; older customer JWTs are rejected']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [null]
+}
+
+Table password_reset_tokens {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id, note: 'ON DELETE CASCADE']
+  token_hash char(64) [not null, note: 'sha256 hex of "<user_id>:<6-digit code>"']
+  expires_at timestamptz [not null]
+  attempts integer [not null, default: 0, note: 'wrong guesses; closed at 5 (migration 5)']
+  used_at timestamptz [null, note: 'single use']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    user_id
+  }
+  Note: 'Customer password reset codes (migrations 4-5).'
+}
+
+Table admins {
+  id integer [pk, increment]
+  username varchar(50) [not null, note: 'unique on lower(username) among non-deleted admins']
+  password varchar(255) [not null, note: 'bcrypt hash']
+  name varchar(100) [not null]
+  role admin_role [not null, default: 'operator']
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [null]
+}
+
+Table oauth_accounts {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  provider oauth_accounts_providers [not null]
+  provider_id varchar(255) [not null, note: 'Google "sub"']
+  email varchar(255) [null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (provider, provider_id) [unique, name: 'oauth_accounts_provider_provider_id_key']
+    user_id
+  }
+}
+
+Table drivers {
+  id integer [pk, increment]
+  name varchar(100) [not null]
+  username varchar(50) [null, note: 'driver app login; unique lower(username) where deleted_at is null']
+  password varchar(255) [null, note: 'bcrypt; null = cannot log in']
+  phone_number varchar(20) [not null]
+  photo_url varchar(500) [null]
+  status driver_status [not null, default: 'available']
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [null]
+
+  Note: 'Company-provided drivers (not customers). Log in to the driver app with credentials set by an admin.'
+}
+
+// ----------------------------------------------------------------- paperwork
+
+Table driving_licenses {
+  id integer [pk, increment]
+  user_id integer [null, ref: > users.id]
+  driver_id integer [null, ref: > drivers.id]
+  number varchar(50) [not null, note: 'SIM numbers exceed int4 and may start with 0']
+  issuing_country varchar(2) [not null, note: 'ISO 3166-1 alpha-2']
+  photo_url varchar(500) [not null]
+  issue_date date [not null]
+  expiry_date date [not null]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [null]
+
+  indexes {
+    (issuing_country, number) [unique, name: 'driving_licenses_issuing_country_number_key']
+    user_id
+    driver_id
+  }
+  Note: 'CHECK exactly one owner: (user_id IS NULL) <> (driver_id IS NULL); CHECK expiry_date > issue_date'
+}
+
+Table identity_documents {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  type identity_document_type [not null]
+  number varchar(50) [not null]
+  issuing_country varchar(2) [not null]
+  photo_url varchar(500) [not null]
+  expiry_date date [null, note: 'KTP has none; required for passport']
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [null]
+
+  indexes {
+    (type, number) [unique, name: 'identity_documents_type_number_key']
+    user_id
+  }
+  Note: "CHECK type <> 'passport' OR expiry_date IS NOT NULL"
+}
+
+// ---------------------------------------------------------------------- cars
+
+Table cars {
+  id integer [pk, increment]
+  brand varchar(50) [not null]
+  model varchar(50) [not null]
+  year integer [not null]
+  license_plate varchar(15) [not null, note: 'unique among non-deleted cars (partial index cars_license_plate_key)']
+  color varchar(30) [not null]
+  size car_size [not null]
+  fuel_type car_fuel_type [not null]
+  transmission car_transmission [not null]
+  seats integer [not null, note: '1-20']
+  daily_price integer [not null, note: 'IDR, > 0']
+  deposit_amount integer [not null, default: 0, note: 'refundable, IDR']
+  photo_url varchar(500) [null]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [null]
+
+  Note: 'No "booked" flag: availability is derived from bookings.'
+}
+
+// ------------------------------------------------------------------ bookings
+
+Table bookings {
+  id integer [pk, increment]
+  booking_code varchar(20) [not null, unique, note: 'e.g. FL-7K3Q9M; also the Midtrans order_id']
+  user_id integer [not null, ref: > users.id]
+  car_id integer [not null, ref: > cars.id]
+  driver_id integer [null, ref: > drivers.id]
+  start_date timestamptz [not null]
+  end_date timestamptz [not null]
+  with_driver boolean [not null, default: false]
+  days integer [not null, note: 'max(1, ceil((end - start) / 24h))']
+  daily_price integer [not null, note: 'quote snapshot']
+  rental_amount integer [not null]
+  driver_fee integer [not null, default: 0]
+  deposit_amount integer [not null, default: 0]
+  status booking_status [not null, default: 'pending_payment']
+  deposit_status deposit_status [not null, default: 'unpaid']
+  deposit_note text [null]
+  payment_expires_at timestamptz [null]
+  picked_up_at timestamptz [null]
+  returned_at timestamptz [null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, created_at)
+    (car_id, start_date)
+    payment_expires_at [note: "partial: WHERE status = 'pending_payment'"]
+  }
+  Note: '''
+  Anti double-booking (EXCLUDE USING gist, active statuses only):
+  bookings_no_car_overlap, bookings_no_driver_overlap. SQLSTATE 23P01 -> HTTP 409.
+  CHECK end_date > start_date; days >= 1; amounts >= 0; with_driver = (driver_id IS NOT NULL).
+  No soft delete: cancelled / expired / completed release the car.
+  '''
+}
+
+Table booking_extensions {
+  id integer [pk, increment]
+  booking_id integer [not null, ref: > bookings.id]
+  previous_end_date timestamptz [not null]
+  new_end_date timestamptz [not null]
+  extra_days integer [not null, note: '>= 1']
+  extra_amount integer [not null, note: 'extra rental + driver fee, no deposit']
+  order_id varchar(50) [null, unique, note: '<bookingCode>-X<id>']
+  status booking_extension_status [not null, default: 'pending_payment']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'One pending_payment extension per booking (partial unique index). Expired = end date reverted.'
+}
+
+// ------------------------------------------------------------------ handover
+
+Table inspections {
+  id integer [pk, increment]
+  booking_id integer [not null, ref: > bookings.id]
+  type inspection_type [not null]
+  performed_by_admin_id integer [not null, ref: > admins.id]
+  notes text [null]
+  completed_at timestamptz [null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (booking_id, type) [unique, name: 'inspections_booking_id_type_key']
+  }
+}
+
+Table inspection_marks {
+  id integer [pk, increment]
+  inspection_id integer [not null, ref: > inspections.id]
+  zone car_zone [not null]
+  has_damage boolean [not null, default: false]
+  damage_type damage_type [null]
+  note text [null]
+  photo_url varchar(500) [not null]
+  created_at timestamptz [not null, default: `now()`, note: 'the "dated" proof of the photo']
+
+  indexes {
+    (inspection_id, zone)
+  }
+  Note: 'CHECK damage_type IS NULL OR has_damage'
+}
+
+// ------------------------------------------------------------- notifications
+
+Table notifications {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  booking_id integer [null, ref: > bookings.id]
+  type notification_type [not null]
+  title varchar(150) [not null]
+  message text [not null]
+  sent_at timestamptz [null, note: 'delivery is a logged stub']
+  read_at timestamptz [null]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, created_at)
+  }
+  Note: 'At most one per (booking_id, type): partial unique index, inserts use ON CONFLICT DO NOTHING.'
+}
+
+// ===================================================== DB fleetline_payment
+
+Enum payment_purpose {
+  booking
+  extension
+}
+
+Enum payment_status {
+  pending
+  paid
+  expired
+  failed
+}
+
+Enum payment_environment {
+  sandbox
+  production
+  mock
+}
+
+Table payments {
+  id integer [pk, increment]
+  order_id varchar(50) [not null, unique, note: 'booking code, or <bookingCode>-X<extId>']
+  booking_id integer [not null, note: 'bookings.id in the other database (no FK across databases)']
+  purpose payment_purpose [not null]
+  amount integer [not null, note: '> 0, IDR']
+  items jsonb [not null, note: 'Snap item_details: rental, driver fee, refundable deposit']
+  status payment_status [not null, default: 'pending']
+  snap_token varchar [null]
+  redirect_url varchar [null]
+  expires_at timestamptz [not null]
+  paid_at timestamptz [null]
+  payment_type varchar [null]
+  transaction_id varchar [null]
+  receipt jsonb [null, note: 'stored on paid, served offline']
+  last_notification jsonb [null]
+  environment payment_environment [not null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    booking_id
+    expires_at [note: "partial: WHERE status = 'pending'"]
+  }
+  Note: "Owned by payment-service. CHECK status <> 'paid' OR paid_at IS NOT NULL. paid is terminal."
+}

@@ -1,0 +1,15 @@
+node_modules
+dist
+coverage
+uploads
+backups
+frontend-dist
+.git
+.vscode
+.idea
+.env
+.env.*
+*.log
+*.tsbuildinfo
+docs
+scripts

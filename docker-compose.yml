@@ -1,0 +1,96 @@
+# Local stack. Two ways to use it:
+#
+#   docker compose up -d --build        # everything: postgres + payment-service + main-api
+#   docker compose up -d postgres       # database only, run the apps with npm run dev:*
+#
+# Seed demo data (once, or again to reset the demo):
+#   docker compose exec main-api node dist/apps/main-api/main seed
+#
+# Settings come from .env when it exists (optional). Inside Docker the
+# hosts/ports below always win, so a .env written for `npm run dev:*`
+# (DB_HOST=localhost, DB_PORT=5433, ...) works for both.
+
+x-app-env: &app-env
+  DB_HOST: postgres
+  DB_PORT: '5432'
+  DB_USER: ${DB_USER:-fleetline}
+  DB_PASSWORD: ${DB_PASSWORD:-fleetline}
+  DB_NAME: ${DB_NAME:-fleetline}
+  PAYMENT_DB_NAME: ${PAYMENT_DB_NAME:-fleetline_payment}
+  MAIN_TCP_HOST: main-api
+  MAIN_TCP_PORT: '4001'
+  PAYMENT_TCP_HOST: payment-service
+  PAYMENT_TCP_PORT: '4003'
+  # Offline-friendly defaults; override in .env for real Midtrans/Imgur.
+  MIDTRANS_MOCK: ${MIDTRANS_MOCK:-true}
+  STORAGE_PROVIDER: ${STORAGE_PROVIDER:-local}
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: fleetline-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-fleetline}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-fleetline}
+      POSTGRES_DB: ${DB_NAME:-fleetline}
+    ports:
+      # Host port for DB tools and `npm run dev:*` (use 5433 if 5432 is taken).
+      - '${DB_PORT:-5432}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, on an empty volume: creates the payment database + btree_gist.
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${DB_USER:-fleetline} -d ${DB_NAME:-fleetline}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: apps/payment-service/Dockerfile
+    image: fleetline-payment-service
+    container_name: fleetline-payment-service
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *app-env
+      PAYMENT_HTTP_PORT: '4002'
+      PAYMENT_PUBLIC_URL: ${PAYMENT_PUBLIC_URL:-http://localhost:4002}
+    ports:
+      - '4002:4002' # Midtrans webhook, health, mock payment page (TCP 4003 stays internal)
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  main-api:
+    build:
+      context: .
+      dockerfile: apps/main-api/Dockerfile
+    image: fleetline-main-api
+    container_name: fleetline-main-api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *app-env
+      MAIN_HTTP_PORT: '4000'
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:4000}
+    ports:
+      - '4000:4000' # REST API + Swagger at /docs (TCP 4001 stays internal)
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+
+volumes:
+  pgdata:
+  uploads:

@@ -1,0 +1,674 @@
+# FleetLine API: the whole flow, for the VS Code "REST Client" extension
+# (humao.rest-client). Click "Send Request" above each request, top to bottom.
+# Responses that later requests need are named (# @name) and reused below.
+#
+# Full contract (every field, enum and error): Swagger at {{api}}/docs.
+# Needs: docker compose up -d --build, the seed, MIDTRANS_MOCK=true.
+#
+# Conventions
+# - Auth: header `Authorization: Bearer <accessToken>` (user, admin and driver tokens differ).
+# - Dates: ISO 8601 with offset. Times come back in UTC (09:00 WIB = 02:00Z).
+#   In query strings encode them (encodeURIComponent): a raw "+07:00" arrives as
+#   " 07:00" and is rejected with 400. "Z" dates need no encoding.
+# - Money: integer IDR. Rental and the refundable deposit are always separate lines.
+# - Errors: { statusCode, message, error } (+ `reason` on 409, `missing` on 422).
+
+@api = http://localhost:4000
+@pay = http://localhost:4002
+# A free weekend far ahead (09:00 WIB = 02:00Z). Change these if they are taken.
+@start = 2027-03-13T02:00:00Z
+@end = 2027-03-15T02:00:00Z
+
+### Health
+GET {{api}}/health
+
+###############################################################################
+# 1. Auth
+###############################################################################
+
+### Register (phoneNumber optional here, required before booking)
+POST {{api}}/auth/register
+Content-Type: application/json
+
+{
+  "name": "Rina Setiawan",
+  "email": "rina-{{$timestamp}}@fleetline.test",
+  "password": "rina12345"
+}
+
+### Log in as the demo customer (seed): has phone, KTP and SIM already
+# @name login
+POST {{api}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "demo@fleetline.test",
+  "password": "demo1234"
+}
+
+
+### Google login: the frontend gets an ID token from Google Identity Services
+@token = {{login.response.body.$.accessToken}}
+# (same GOOGLE_CLIENT_ID) and posts it here. A placeholder token gives 401.
+POST {{api}}/auth/google
+Content-Type: application/json
+
+{
+  "idToken": "<google-id-token-from-the-frontend>"
+}
+
+### Forgot password: always 200 with the same message (max one email per minute).
+# The email contains a 6-digit code (without BREVO_API_KEY nothing is sent;
+# outside production the code is written to the main-api log).
+POST {{api}}/auth/request-reset-password
+Content-Type: application/json
+
+{
+  "email": "demo@fleetline.test"
+}
+
+### Set the new password with email + the 6-digit code (this placeholder gives 400).
+# The code closes after 5 wrong tries. Success logs the customer out everywhere: older tokens get 401.
+POST {{api}}/auth/reset-password
+Content-Type: application/json
+
+{
+  "email": "demo@fleetline.test",
+  "token": "123456",
+  "newPassword": "new-s3cret-pass"
+}
+
+### Admin login (seed: operator / admin123)
+# @name adminLogin
+POST {{api}}/auth/admin/login
+Content-Type: application/json
+
+{
+  "username": "operator",
+  "password": "admin123"
+}
+
+
+###############################################################################
+@adminToken = {{adminLogin.response.body.$.accessToken}}
+# 2. Profile and paperwork
+###############################################################################
+
+### My profile
+GET {{api}}/me
+Authorization: Bearer {{token}}
+
+### Update name / phone
+PATCH {{api}}/me
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "phoneNumber": "+6281234567890"
+}
+
+### What is still missing before booking? (422 on POST /bookings lists the same)
+GET {{api}}/me/booking-readiness?withDriver=false&endDate={{end}}
+Authorization: Bearer {{token}}
+
+### Upload a KTP (multipart; fictional data only)
+POST {{api}}/me/identity-documents
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="type"
+
+ktp
+--FleetLine
+Content-Disposition: form-data; name="number"
+
+3171999900000123
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### My identity documents
+GET {{api}}/me/identity-documents
+Authorization: Bearer {{token}}
+
+### Upload a driving licence / SIM (needed for self-drive)
+POST {{api}}/me/driving-license
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="number"
+
+990099880077
+--FleetLine
+Content-Disposition: form-data; name="issueDate"
+
+2023-05-01
+--FleetLine
+Content-Disposition: form-data; name="expiryDate"
+
+2028-05-01
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### My active licence
+GET {{api}}/me/driving-license
+Authorization: Bearer {{token}}
+
+###############################################################################
+# 3. Cars: dates first, then filters and the quote
+###############################################################################
+
+### All cars for the period (each with `available` and its quote)
+GET {{api}}/cars?startDate={{start}}&endDate={{end}}
+Authorization: Bearer {{token}}
+
+### Free cars only: at least 7 seats, automatic, rental total within budget
+# maxBudget applies to the rental for the whole period, not the deposit.
+# @name available
+GET {{api}}/cars/available?startDate={{start}}&endDate={{end}}&seats=7&transmission=automatic&maxBudget=2000000
+Authorization: Bearer {{token}}
+
+
+### One car, with the quote for the period
+@carId = {{available.response.body.$.cars[0].id}}
+GET {{api}}/cars/{{carId}}?startDate={{start}}&endDate={{end}}
+
+### With a company driver (adds the driver fee; needs a free driver)
+GET {{api}}/cars/available?startDate={{start}}&endDate={{end}}&seats=7&withDriver=true
+Authorization: Bearer {{token}}
+
+###############################################################################
+# 4. Book and pay
+###############################################################################
+
+### Book (201: { booking, payment }). Open Midtrans with payment.snapToken
+# (window.snap.pay) or payment.redirectUrl. payment is null if payment-service is down.
+# @name booking
+POST {{api}}/bookings
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "carId": {{carId}},
+  "startDate": "{{start}}",
+  "endDate": "{{end}}",
+  "withDriver": false
+}
+
+
+### Same car, same dates again -> 409 { reason: "car_unavailable" }
+@bookingId = {{booking.response.body.$.booking.id}}
+@orderId = {{booking.response.body.$.payment.orderId}}
+POST {{api}}/bookings
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "carId": {{carId}},
+  "startDate": "{{start}}",
+  "endDate": "{{end}}"
+}
+
+### (Re)open the payment: idempotent, same order and token
+POST {{api}}/bookings/{{bookingId}}/pay
+Authorization: Bearer {{token}}
+
+### Mock mode only: what the "Pay" button of the mock page does
+# (in the browser: open payment.redirectUrl and click Pay)
+POST {{pay}}/mock/{{orderId}}/pay
+
+### Payment screen: poll this. paid -> bookingStatus confirmed, depositStatus held
+GET {{api}}/bookings/{{bookingId}}/payment
+Authorization: Bearer {{token}}
+
+### Receipt (stored when paid; 404 before)
+GET {{api}}/bookings/{{bookingId}}/receipt
+Authorization: Bearer {{token}}
+
+### My bookings (optional ?status=pending_payment|confirmed|in_progress|completed|cancelled|expired)
+GET {{api}}/bookings
+Authorization: Bearer {{token}}
+
+### One booking
+GET {{api}}/bookings/{{bookingId}}
+Authorization: Bearer {{token}}
+
+### Cancel: only while pending_payment (this one is paid -> 409)
+POST {{api}}/bookings/{{bookingId}}/cancel
+Authorization: Bearer {{token}}
+
+###############################################################################
+# 5. Handover: pickup (operator)
+###############################################################################
+
+### Find the booking by code (or ?status=confirmed)
+GET {{api}}/admin/bookings?bookingCode={{orderId}}
+Authorization: Bearer {{adminToken}}
+
+### Start the pickup inspection (booking must be confirmed; idempotent)
+# @name pickupInspection
+POST {{api}}/admin/bookings/{{bookingId}}/inspections/pickup
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "notes": "Fuel full, 42,180 km"
+}
+
+
+### Tap a zone on the car outline: photo of an existing scratch (photo required)
+@pickupInspectionId = {{pickupInspection.response.body.$.id}}
+POST {{api}}/admin/inspections/{{pickupInspectionId}}/marks
+Authorization: Bearer {{adminToken}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="zone"
+
+driver_door
+--FleetLine
+Content-Disposition: form-data; name="hasDamage"
+
+true
+--FleetLine
+Content-Disposition: form-data; name="damageType"
+
+scratch
+--FleetLine
+Content-Disposition: form-data; name="note"
+
+3 cm scratch below the handle
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### Another zone, no damage
+POST {{api}}/admin/inspections/{{pickupInspectionId}}/marks
+Authorization: Bearer {{adminToken}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="zone"
+
+rear_bumper
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### Complete pickup -> in_progress (needs at least one photo)
+POST {{api}}/admin/bookings/{{bookingId}}/pickup
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{}
+
+###############################################################################
+# 6. Extend the rental (customer)
+###############################################################################
+
+### Extend by one day. 409 next_reservation (+ maxExtendableUntil) if the car is
+# booked right after; otherwise applied now with an extension payment (no deposit).
+# @name extend
+POST {{api}}/bookings/{{bookingId}}/extend
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "newEndDate": "2027-03-16T09:00:00+07:00"
+}
+
+
+### Mock: pay the extension (an unpaid extension blocks the return)
+@extensionOrderId = {{extend.response.body.$.extension.orderId}}
+POST {{pay}}/mock/{{extensionOrderId}}/pay
+
+### Payment status now also shows latestExtension + extensionPayment
+GET {{api}}/bookings/{{bookingId}}/payment
+Authorization: Bearer {{token}}
+
+###############################################################################
+# 7. Handover: return, compare, deposit decision
+###############################################################################
+
+### Start the return inspection (booking must be in_progress)
+# @name returnInspection
+POST {{api}}/admin/bookings/{{bookingId}}/inspections/return
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{}
+
+
+### Same scratch again (-> pre_existing in compare)
+@returnInspectionId = {{returnInspection.response.body.$.id}}
+POST {{api}}/admin/inspections/{{returnInspectionId}}/marks
+Authorization: Bearer {{adminToken}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="zone"
+
+driver_door
+--FleetLine
+Content-Disposition: form-data; name="hasDamage"
+
+true
+--FleetLine
+Content-Disposition: form-data; name="damageType"
+
+scratch
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### A new dent (-> new_damage in compare)
+POST {{api}}/admin/inspections/{{returnInspectionId}}/marks
+Authorization: Bearer {{adminToken}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="zone"
+
+rear_bumper
+--FleetLine
+Content-Disposition: form-data; name="hasDamage"
+
+true
+--FleetLine
+Content-Disposition: form-data; name="damageType"
+
+dent
+--FleetLine
+Content-Disposition: form-data; name="note"
+
+New dent, about 5 cm
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### Compare (customer view): every zone with pickup vs return photos and a status
+GET {{api}}/bookings/{{bookingId}}/inspections/compare
+Authorization: Bearer {{token}}
+
+### Both inspections with all photos (customer view)
+GET {{api}}/bookings/{{bookingId}}/inspections
+Authorization: Bearer {{token}}
+
+### Compare (operator view)
+GET {{api}}/admin/bookings/{{bookingId}}/inspections/compare
+Authorization: Bearer {{adminToken}}
+
+### Complete the return with the deposit decision (withhold needs depositNote)
+POST {{api}}/admin/bookings/{{bookingId}}/return
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "depositDecision": "withhold",
+  "depositNote": "New dent on the rear bumper"
+}
+
+###############################################################################
+# 8. Notifications
+###############################################################################
+
+### Mine (optional ?unread=true)
+# @name notifications
+GET {{api}}/notifications
+Authorization: Bearer {{token}}
+
+### Mark one as read
+POST {{api}}/notifications/{{notifications.response.body.$[0].id}}/read
+Authorization: Bearer {{token}}
+
+### Operator: run the minute job now (expiry + reminders), handy at the booth
+POST {{api}}/admin/notifications/run
+Authorization: Bearer {{adminToken}}
+
+###############################################################################
+# 9. Admin: tracking, cars, drivers
+###############################################################################
+
+### Simulated positions of every rental in progress, each on its own Jakarta loop (always simulated: true)
+GET {{api}}/admin/tracking
+Authorization: Bearer {{adminToken}}
+
+### One rental (frozen at returnedAt once completed)
+GET {{api}}/admin/tracking/{{bookingId}}
+Authorization: Bearer {{adminToken}}
+
+### All bookings (optional ?status=)
+GET {{api}}/admin/bookings?status=in_progress
+Authorization: Bearer {{adminToken}}
+
+### All cars, including inactive
+GET {{api}}/admin/cars
+Authorization: Bearer {{adminToken}}
+
+### Add a car (JSON; multipart with a `photo` also works)
+# @name newCar
+POST {{api}}/admin/cars
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "brand": "Suzuki",
+  "model": "Ertiga GX AT",
+  "year": 2024,
+  "licensePlate": "B {{$randomInt 1000 9999}} FLX",
+  "color": "Red",
+  "size": "mpv",
+  "fuelType": "petrol",
+  "transmission": "automatic",
+  "seats": 7,
+  "dailyPrice": 420000,
+  "depositAmount": 1000000
+}
+
+### Update a car (isActive=false hides it from customers)
+PATCH {{api}}/admin/cars/{{newCar.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "dailyPrice": 460000
+}
+
+### Delete a car (soft). 409 car_has_active_bookings while it has a pending/confirmed/ongoing booking
+DELETE {{api}}/admin/cars/{{newCar.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+
+### Drivers with their licences
+GET {{api}}/admin/drivers
+Authorization: Bearer {{adminToken}}
+
+### Add a driver with a driver-app login (multipart, photo optional)
+# @name newDriver
+POST {{api}}/admin/drivers
+Authorization: Bearer {{adminToken}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="name"
+
+Agus Pratama (FICTIONAL)
+--FleetLine
+Content-Disposition: form-data; name="phoneNumber"
+
++6281200007777
+--FleetLine
+Content-Disposition: form-data; name="username"
+
+agus.p{{$timestamp}}
+--FleetLine
+Content-Disposition: form-data; name="password"
+
+driver-pass-1
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### The driver's licence (photo required)
+POST {{api}}/admin/drivers/{{newDriver.response.body.$.id}}/license
+Authorization: Bearer {{adminToken}}
+Content-Type: multipart/form-data; boundary=FleetLine
+
+--FleetLine
+Content-Disposition: form-data; name="number"
+
+77{{$timestamp}}
+--FleetLine
+Content-Disposition: form-data; name="issueDate"
+
+2022-02-01
+--FleetLine
+Content-Disposition: form-data; name="expiryDate"
+
+2027-02-01
+--FleetLine
+Content-Disposition: form-data; name="photo"; filename="sample-photo.png"
+Content-Type: image/png
+
+< ./sample-photo.png
+--FleetLine--
+
+### Driver off duty (never auto-assigned)
+PATCH {{api}}/admin/drivers/{{newDriver.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "status": "off_duty"
+}
+
+### Reset the driver's password (or change `username`)
+PATCH {{api}}/admin/drivers/{{newDriver.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "password": "driver-pass-2"
+}
+
+### Delete a driver (soft). 409 driver_has_active_bookings while assigned to an active booking
+DELETE {{api}}/admin/drivers/{{newDriver.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+
+###############################################################################
+# 10. Admin: customer accounts
+###############################################################################
+
+### List (newest first; ?search= name/email/phone, ?isActive=, ?page=1&limit=20)
+GET {{api}}/admin/users?search=fleetline.test&page=1&limit=20
+Authorization: Bearer {{adminToken}}
+
+### Create a customer (same rules as register)
+# @name newUser
+POST {{api}}/admin/users
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "name": "Budi Walk-in (FICTIONAL)",
+  "email": "budi-{{$timestamp}}@fleetline.test",
+  "password": "budi12345",
+  "phoneNumber": "+6281200008888"
+}
+
+### Detail: profile + documents + booking counts
+GET {{api}}/admin/users/{{newUser.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+
+### Edit (any subset). phoneNumber "" removes it; isActive=false locks the account; password resets it
+PATCH {{api}}/admin/users/{{newUser.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "name": "Budi Santoso (FICTIONAL)",
+  "isActive": false,
+  "password": "budi-new-pass"
+}
+
+### Delete (soft). 409 user_has_active_bookings while a booking is pending/confirmed/ongoing
+DELETE {{api}}/admin/users/{{newUser.response.body.$.id}}
+Authorization: Bearer {{adminToken}}
+
+###############################################################################
+# 11. Driver app (seed drivers: agus, dewi, yusuf / driver123)
+###############################################################################
+
+### Driver login
+# @name driverLogin
+POST {{api}}/auth/driver/login
+Content-Type: application/json
+
+{
+  "username": "agus",
+  "password": "driver123"
+}
+
+
+### My profile, status and licence
+@driverToken = {{driverLogin.response.body.$.accessToken}}
+GET {{api}}/driver/me
+Authorization: Bearer {{driverToken}}
+
+### Off duty: not assigned to new bookings (already assigned ones stay)
+PATCH {{api}}/driver/me/status
+Authorization: Bearer {{driverToken}}
+Content-Type: application/json
+
+{
+  "status": "off_duty"
+}
+
+### Available again (409 driver_on_trip while on a trip)
+PATCH {{api}}/driver/me/status
+Authorization: Bearer {{driverToken}}
+Content-Type: application/json
+
+{
+  "status": "available"
+}
+
+### This week (Monday-Sunday, Jakarta). The seed gives agus a trip starting tomorrow
+GET {{api}}/driver/schedule?view=week
+Authorization: Bearer {{driverToken}}
+
+### One day (?date=YYYY-MM-DD, default today)
+GET {{api}}/driver/schedule?view=day&date=2026-12-09
+Authorization: Bearer {{driverToken}}
+
+### Find the seeded with-driver booking (operator view, to get its id)
+# @name driverBooking
+GET {{api}}/admin/bookings?bookingCode=FL-DEMO-DRVR
+Authorization: Bearer {{adminToken}}
+
+### Booking detail for the driver: car, times, customer name + phone, no prices
+GET {{api}}/driver/bookings/{{driverBooking.response.body.$[0].id}}
+Authorization: Bearer {{driverToken}}
