@@ -138,6 +138,7 @@ async function upsertAdmin(m: EntityManager): Promise<Admin> {
       ...existing,
       username: DEMO_ADMIN.username,
       name: DEMO_ADMIN.name,
+      email: DEMO_ADMIN.email,
       role: DEMO_ADMIN.role,
       password: await hash(DEMO_ADMIN.password, 10),
       isActive: true,

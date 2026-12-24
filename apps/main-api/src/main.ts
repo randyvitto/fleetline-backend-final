@@ -1,31 +1,22 @@
 import '@app/shared/config/load-env';
-import { Logger, ValidationPipe } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { mkdirSync } from 'node:fs';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { mainConfig } from './config/app.config';
 import { runSeedCli } from './database/seed/seed.cli';
+import { configureHttpApp } from './http-setup';
 
 async function bootstrap() {
   const config = mainConfig();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
-  app.enableCors({ origin: config.corsOrigins, credentials: true });
-  // Local image storage (fallback when Imgur is unavailable).
-  mkdirSync(config.storage.uploadsDir, { recursive: true });
-  app.useStaticAssets(config.storage.uploadsDir, {
-    prefix: '/uploads/',
-    index: false,
-    dotfiles: 'deny',
-    setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff'),
-  });
+  configureHttpApp(app, config);
   if (config.jwt.usingDevSecret) {
     Logger.warn('JWT_SECRET is not set: using an insecure development secret', 'Bootstrap');
   }
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.enableShutdownHooks();
 
   // Hybrid app: also listen on TCP for payment.status_changed events.

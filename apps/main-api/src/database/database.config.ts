@@ -1,6 +1,7 @@
 import { dbConnectionEnv, SnakeNamingStrategy } from '@app/shared';
 import { DataSourceOptions } from 'typeorm';
 import { Admin } from '../admins/entities/admin.entity';
+import { AdminLoginChallenge } from '../auth/entities/admin-login-challenge.entity';
 import { OAuthAccount } from '../auth/entities/oauth-account.entity';
 import { PasswordResetToken } from '../auth/entities/password-reset-token.entity';
 import { BookingExtension } from '../bookings/entities/booking-extension.entity';
@@ -19,6 +20,7 @@ import { DriverLogin1765200000000 } from './migrations/1765200000000-DriverLogin
 import { CarPlatePartialUnique1765300000000 } from './migrations/1765300000000-CarPlatePartialUnique';
 import { PasswordReset1765400000000 } from './migrations/1765400000000-PasswordReset';
 import { ResetCodeAttempts1765500000000 } from './migrations/1765500000000-ResetCodeAttempts';
+import { AdminMfa1765600000000 } from './migrations/1765600000000-AdminMfa';
 
 /** Registered explicitly (no globs): the app is bundled by webpack. */
 export const ENTITIES = [
@@ -26,6 +28,7 @@ export const ENTITIES = [
   Admin,
   OAuthAccount,
   PasswordResetToken,
+  AdminLoginChallenge,
   Driver,
   DrivingLicense,
   IdentityDocument,
@@ -42,6 +45,7 @@ export const MIGRATIONS = [
   CarPlatePartialUnique1765300000000,
   PasswordReset1765400000000,
   ResetCodeAttempts1765500000000,
+  AdminMfa1765600000000,
 ];
 
 export function databaseOptions(): DataSourceOptions {

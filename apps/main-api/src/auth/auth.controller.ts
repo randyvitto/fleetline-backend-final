@@ -4,17 +4,28 @@ import {
   ApiConflictResponse,
   ApiOperation,
   ApiServiceUnavailableResponse,
+  ApiForbiddenResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { StrictRateLimit } from '../common/rate-limit';
 import { AuthService } from './auth.service';
 import { PasswordResetService } from './password-reset.service';
-import { AdminAuthResponseDto, DriverAuthResponseDto, UserAuthResponseDto } from './dto/auth-response.dto';
-import { AdminLoginDto, DriverLoginDto, GoogleLoginDto, LoginDto } from './dto/login.dto';
+import {
+  AdminAuthResponseDto,
+  AdminMfaChallengeDto,
+  DriverAuthResponseDto,
+  UserAuthResponseDto,
+} from './dto/auth-response.dto';
+import { AdminLoginDto, AdminLoginVerifyDto, DriverLoginDto, GoogleLoginDto, LoginDto } from './dto/login.dto';
 import { MessageResponseDto, RequestPasswordResetDto, ResetPasswordDto } from './dto/password-reset.dto';
 import { RegisterDto } from './dto/register.dto';
 
 @ApiTags('auth')
+// Every route here accepts a credential guess: stricter per-IP limit (THROTTLE_AUTH_LIMIT) on top of the global one.
+@StrictRateLimit()
+@ApiTooManyRequestsResponse({ description: 'Too many requests from this IP: wait and retry' })
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -80,10 +91,25 @@ export class AuthController {
 
   @Post('admin/login')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Admin / operator login with username + password' })
+  @ApiOperation({
+    summary: 'Admin login step 1: username + password, then a 6-digit code is emailed',
+    description:
+      'No token yet. Returns a `challengeId`; send it with the emailed code to `POST /auth/admin/login/verify`. ' +
+      'The code expires after ADMIN_MFA_MINUTES (default 5) and closes after 5 wrong tries. ' +
+      'Without mail configured (dev only) the code is printed in the server log.',
+  })
   @ApiUnauthorizedResponse({ description: 'Invalid username or password' })
-  adminLogin(@Body() dto: AdminLoginDto): Promise<AdminAuthResponseDto> {
+  @ApiForbiddenResponse({ description: 'The admin account has no email address for the code' })
+  adminLogin(@Body() dto: AdminLoginDto): Promise<AdminMfaChallengeDto> {
     return this.auth.adminLogin(dto);
+  }
+
+  @Post('admin/login/verify')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Admin login step 2: the emailed 6-digit code returns the admin token' })
+  @ApiUnauthorizedResponse({ description: 'Wrong, used or expired code, or too many tries' })
+  adminLoginVerify(@Body() dto: AdminLoginVerifyDto): Promise<AdminAuthResponseDto> {
+    return this.auth.adminLoginVerify(dto);
   }
 
   @Post('driver/login')

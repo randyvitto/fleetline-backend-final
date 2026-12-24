@@ -38,3 +38,13 @@ export class DriverProfileDto {
 export class DriverAuthResponseDto extends TokenDto {
   driver: DriverProfileDto;
 }
+
+/** Step 1 of the admin login: password accepted, code emailed. No token yet. */
+export class AdminMfaChallengeDto {
+  mfaRequired: true;
+  /** Send back with the code to `POST /auth/admin/login/verify`. */
+  challengeId: string;
+  /** Masked address the code was sent to, e.g. "o*******@fleetline.test". */
+  sentTo: string;
+  expiresInMinutes: number;
+}

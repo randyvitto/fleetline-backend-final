@@ -1,4 +1,4 @@
-import { envInt, envString } from '@app/shared';
+import { envBool, envInt, envString } from '@app/shared';
 import { isAbsolute, join } from 'node:path';
 
 const DEV_JWT_SECRET = 'dev-insecure-jwt-secret-change-me';
@@ -44,6 +44,20 @@ export function mainConfig() {
     },
     passwordReset: {
       minutes: Math.min(1440, Math.max(5, envInt('PASSWORD_RESET_MINUTES', 30))),
+    },
+    /** Per-IP rate limits (T-04 flooding, T-06 booking bots). Over the limit: 429. */
+    throttle: {
+      ttlMs: Math.max(1, envInt('THROTTLE_TTL_SECONDS', 60)) * 1000,
+      /** Every HTTP route. */
+      limit: Math.max(1, envInt('THROTTLE_LIMIT', 100)),
+      /** Login, register, password reset and admin OTP routes (credential guessing). */
+      authLimit: Math.max(1, envInt('THROTTLE_AUTH_LIMIT', 10)),
+    },
+    /** true behind a reverse proxy (Caddy) so rate limits see the real client IP, not the proxy's. */
+    trustProxy: envBool('TRUST_PROXY', false),
+    /** Admin login second factor: an emailed 6-digit code valid for this many minutes. */
+    adminMfa: {
+      minutes: Math.min(15, Math.max(1, envInt('ADMIN_MFA_MINUTES', 5))),
     },
     timezone: envString('APP_TIMEZONE', 'Asia/Jakarta'),
     reminders: {

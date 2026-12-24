@@ -14,6 +14,8 @@ export const DEMO_ADMIN = {
   username: 'operator',
   password: 'admin123',
   name: 'Booth Operator',
+  /** Admin sign-in codes go here (dev without mail: printed in the main-api log). */
+  email: 'operator@fleetline.test',
   role: 'operator' as const,
 };
 

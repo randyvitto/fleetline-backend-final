@@ -78,14 +78,26 @@ Content-Type: application/json
   "newPassword": "new-s3cret-pass"
 }
 
-### Admin login (seed: operator / admin123)
-# @name adminLogin
+### Admin login step 1 (seed: operator / admin123): no token yet, a 6-digit code is emailed
+# Without BREVO_API_KEY (dev) the code is printed in the main-api log:
+#   "Admin sign-in code for admin 1 (dev only, mail not sent): 123456"
+# @name adminChallenge
 POST {{api}}/auth/admin/login
 Content-Type: application/json
 
 {
   "username": "operator",
   "password": "admin123"
+}
+
+### Admin login step 2: paste the code from the email / log
+# @name adminLogin
+POST {{api}}/auth/admin/login/verify
+Content-Type: application/json
+
+{
+  "challengeId": "{{adminChallenge.response.body.$.challengeId}}",
+  "code": "000000"
 }
 
 

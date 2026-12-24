@@ -10,6 +10,8 @@ import { UsersModule } from '../users/users.module';
 import { AuthController } from './auth.controller';
 import { AuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
+import { AdminMfaService } from './admin-mfa.service';
+import { AdminLoginChallenge } from './entities/admin-login-challenge.entity';
 import { OAuthAccount } from './entities/oauth-account.entity';
 import { PasswordResetToken } from './entities/password-reset-token.entity';
 import { PasswordResetService } from './password-reset.service';
@@ -18,7 +20,7 @@ import { GoogleVerifierService } from './google/google-verifier.service';
 @Global()
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Admin, Driver, OAuthAccount, PasswordResetToken]),
+    TypeOrmModule.forFeature([User, Admin, Driver, OAuthAccount, PasswordResetToken, AdminLoginChallenge]),
     UsersModule,
     JwtModule.registerAsync({
       inject: [MAIN_CONFIG],
@@ -29,6 +31,6 @@ import { GoogleVerifierService } from './google/google-verifier.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, PasswordResetService, GoogleVerifierService, { provide: APP_GUARD, useClass: AuthGuard }],
+  providers: [AuthService, PasswordResetService, AdminMfaService, GoogleVerifierService, { provide: APP_GUARD, useClass: AuthGuard }],
 })
 export class AuthModule {}

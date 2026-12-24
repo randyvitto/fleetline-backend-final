@@ -1,4 +1,5 @@
-import { IsEmail, IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsEmail, IsNotEmpty, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { Normalize } from '../../common/transformers';
 
 export class LoginDto {
@@ -52,4 +53,17 @@ export class GoogleLoginDto {
   @IsNotEmpty()
   @MaxLength(4096)
   idToken: string;
+}
+
+/** POST /auth/admin/login/verify: second step of the admin login. */
+export class AdminLoginVerifyDto {
+  /** From the `POST /auth/admin/login` response. */
+  @IsUUID()
+  challengeId: string;
+
+  /** The 6-digit code from the email; spaces and dashes are ignored. @example "482913" */
+  @Transform(({ value }) => (typeof value === 'string' ? value.replace(/[\s-]/g, '') : value))
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'code must be the 6-digit code from the email' })
+  code: string;
 }

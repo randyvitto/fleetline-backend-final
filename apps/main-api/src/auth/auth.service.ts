@@ -14,10 +14,16 @@ import { isUniqueViolation } from '../common/db-errors';
 import { MAIN_CONFIG, MainConfig } from '../config/app.config';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
+import { AdminMfaService } from './admin-mfa.service';
 import { AuthKind, AuthPayload } from './auth.types';
 import { Driver } from '../drivers/entities/driver.entity';
-import { AdminAuthResponseDto, DriverAuthResponseDto, UserAuthResponseDto } from './dto/auth-response.dto';
-import { AdminLoginDto, DriverLoginDto, LoginDto } from './dto/login.dto';
+import {
+  AdminAuthResponseDto,
+  AdminMfaChallengeDto,
+  DriverAuthResponseDto,
+  UserAuthResponseDto,
+} from './dto/auth-response.dto';
+import { AdminLoginDto, AdminLoginVerifyDto, DriverLoginDto, LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { OAuthAccount } from './entities/oauth-account.entity';
 import { decideGoogleLogin } from './google/google-login';
@@ -35,6 +41,7 @@ export class AuthService {
     private readonly jwt: JwtService,
     private readonly users: UsersService,
     private readonly google: GoogleVerifierService,
+    private readonly adminMfa: AdminMfaService,
     @InjectRepository(Admin) private readonly admins: Repository<Admin>,
     @InjectRepository(Driver) private readonly drivers: Repository<Driver>,
     @Inject(MAIN_CONFIG) private readonly config: MainConfig,
@@ -126,7 +133,8 @@ export class AuthService {
     return this.userResponse(userId, created);
   }
 
-  async adminLogin(dto: AdminLoginDto): Promise<AdminAuthResponseDto> {
+  /** Step 1 of the admin login: checks the password and emails a sign-in code. */
+  async adminLogin(dto: AdminLoginDto): Promise<AdminMfaChallengeDto> {
     const admin = await this.admins
       .createQueryBuilder('a')
       .addSelect('a.password')
@@ -135,6 +143,14 @@ export class AuthService {
     if (!admin || !admin.isActive || !(await verifyPassword(dto.password, admin.password))) {
       throw new UnauthorizedException('Invalid username or password');
     }
+    // Password alone is not enough for an admin (T-02): no token until the emailed code is verified.
+    return this.adminMfa.start(admin);
+  }
+
+  /** Step 2 of the admin login: the emailed code turns the challenge into a token. */
+  async adminLoginVerify(dto: AdminLoginVerifyDto): Promise<AdminAuthResponseDto> {
+    const adminId = await this.adminMfa.verify(dto.challengeId, dto.code);
+    const admin = await this.admins.findOneOrFail({ where: { id: adminId } });
     return {
       ...(await this.token(admin.id, 'admin')),
       admin: { id: admin.id, username: admin.username, name: admin.name, role: admin.role },

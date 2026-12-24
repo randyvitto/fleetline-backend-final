@@ -1,0 +1,84 @@
+# Security gates for every push and pull request (Secure SDLC report, chapter 8).
+# A pull request may only be merged when all four jobs are green (branch protection rule).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Actions are pinned to full commit SHAs: a tag can be moved by its owner (supply-chain risk).
+permissions:
+  contents: read
+
+jobs:
+  build-and-unit-tests:
+    name: Build + unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  security-tests:
+    name: Security regression tests (e2e, Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fleetline
+          POSTGRES_PASSWORD: fleetline
+          POSTGRES_DB: fleetline
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fleetline -d fleetline"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USER: fleetline
+      DB_PASSWORD: fleetline
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # TC-01..TC-30: authentication, admin second factor, roles, ownership, validation, SQL injection, rate limits
+      - run: npm run test:e2e -- --verbose
+
+  dependency-audit:
+    name: Dependency audit (SCA)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # Gate: fail on high/critical advisories in production dependencies.
+      # Moderate findings are triaged and documented in the report (chapter 7.2).
+      - run: npm audit --omit=dev --audit-level=high
+
+  secrets-and-sast:
+    name: Secret scan + SAST
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # whole history: a secret removed later is still leaked
+      - name: gitleaks (secrets in git history)
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Semgrep (static analysis, OWASP Top 10)
+        run: >-
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep
+          semgrep scan --config p/typescript --config p/nodejs --config p/owasp-top-ten --config p/secrets
+          --metrics=off --error

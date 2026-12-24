@@ -154,11 +154,27 @@ Table admins {
   username varchar(50) [not null, note: 'unique on lower(username) among non-deleted admins']
   password varchar(255) [not null, note: 'bcrypt hash']
   name varchar(100) [not null]
+  email varchar(255) [null, note: 'where the sign-in code (second factor) is emailed; required to log in (migration 6)']
   role admin_role [not null, default: 'operator']
   is_active boolean [not null, default: true]
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
   deleted_at timestamptz [null]
+}
+
+Table admin_login_challenges {
+  id uuid [pk, note: 'random, returned to the client as challengeId']
+  admin_id integer [not null, ref: > admins.id, note: 'ON DELETE CASCADE']
+  code_hash char(64) [not null, note: 'sha256 hex of "<id>:<6-digit code>"']
+  expires_at timestamptz [not null, note: 'ADMIN_MFA_MINUTES, default 5']
+  attempts integer [not null, default: 0, note: 'wrong guesses; closed at 5']
+  used_at timestamptz [null, note: 'single use; also set when replaced by a newer login']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    admin_id
+  }
+  Note: 'Admin login second factor: emailed 6-digit codes (migration 6).'
 }
 
 Table oauth_accounts {

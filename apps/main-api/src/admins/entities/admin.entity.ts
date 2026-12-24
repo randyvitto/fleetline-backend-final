@@ -14,6 +14,10 @@ export class Admin extends SoftDeletableEntity {
   @Column({ type: 'varchar', length: 100 })
   name: string;
 
+  /** Where the sign-in code (second factor) is emailed. An admin without one cannot log in. */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  email: string | null;
+
   @Column({ type: 'enum', enum: ADMIN_ROLES, enumName: 'admin_role', default: 'operator' })
   role: AdminRole;
 

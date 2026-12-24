@@ -1,0 +1,10 @@
+{
+  "rootDir": "../../..",
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "roots": ["<rootDir>/apps/main-api/test/"],
+  "testRegex": ".*\\.e2e-spec\\.ts$",
+  "transform": { "^.+\\.(t|j)s$": "ts-jest" },
+  "testEnvironment": "node",
+  "testTimeout": 60000,
+  "moduleNameMapper": { "^@app/shared(|/.*)$": "<rootDir>/libs/shared/src/$1" }
+}

@@ -2,6 +2,8 @@ name: fleetline-prod
 
 x-app-env: &app-env
   NODE_ENV: production
+  # Caddy is the only entry point: trust it so rate limits see the client IP.
+  TRUST_PROXY: 'true'
   DB_HOST: postgres
   DB_PORT: '5432'
   DB_USER: ${DB_USER:-fleetline}
